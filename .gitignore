@@ -1,0 +1,27 @@
+# コンペティション提供データ(ライセンス上再配布禁止、かつ137MB超のPDFを含み
+# GitHubの単一ファイル100MB制限にも抵触する)。Kaggleの Competition Data ページ
+# から別途取得し、READMEの手順に従ってローカルにのみ配置すること。
+/data/
+
+# 提出物ビルド出力
+/build/
+*.tar.gz
+
+# 実験記録・メタゲーム収集データ(リプレイ由来のデータはコンペデータ由来のため
+# 公開リポジトリに含めない。ディレクトリ自体は.gitkeepで維持する)
+/experiments/*
+!/experiments/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# OS/IDE
+.vscode/
+.idea/
+Thumbs.db
