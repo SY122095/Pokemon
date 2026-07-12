@@ -81,7 +81,7 @@ def self_check(tarball_path: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         with tarfile.open(tarball_path, "r:gz") as tar:
-            tar.extractall(tmp_path)
+            tar.extractall(tmp_path, filter="data")
 
         script = (
             "import os, sys\n"

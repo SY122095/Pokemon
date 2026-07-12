@@ -68,14 +68,30 @@ class BeliefState:
 
     def sample(self, current: State, n: int, mode: str = "rejection") -> list[Determinization]:
         best_effort = mode == "constrained"
+        auto_switch_checked = best_effort  # constrained指定なら最初から切替済み扱い
         results: list[Determinization] = []
         attempts = 0
         max_attempts = n * 5 + 10
+        min_attempts_before_check = max(n, 5)
         while len(results) < n and attempts < max_attempts:
             attempts += 1
             det = self._sample_one(current, best_effort=best_effort)
             if det is not None:
                 results.append(det)
+
+            # FR-05a対応: 終盤で観測制約が増えると素朴な棄却サンプリングの
+            # 棄却率が跳ね上がり実用時間で回らなくなる典型パターンがあるため、
+            # 棄却率が高すぎる場合は確定情報を優先的に割り付ける
+            # constrainedモード(best_effort=True)へ自動的に切り替える。
+            if (
+                not auto_switch_checked
+                and not best_effort
+                and attempts >= min_attempts_before_check
+                and (len(results) / attempts) < 0.3
+            ):
+                best_effort = True
+                auto_switch_checked = True
+
         if not results:
             det = self._sample_one(current, best_effort=True)
             if det is not None:

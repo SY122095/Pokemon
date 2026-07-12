@@ -32,6 +32,10 @@ _PREFER_MAX_CONTEXTS = {
     SelectContext.REMOVE_DAMAGE_COUNTER_COUNT,
 }
 
+# 自分のアクティブの残HP割合がこれを下回り、かつ相手をKOできる攻撃が無い場合は
+# 攻撃よりも撤退(ベンチへの交代)を優先する。値は暫定(自己対戦での調整対象)。
+_RETREAT_HP_FRACTION_THRESHOLD = 0.35
+
 
 def safe_fallback(obs: Observation) -> list[int]:
     """いかなる状況でも失敗しない最終防衛ロジック。minCount個を機械的に選ぶ。"""
@@ -57,7 +61,7 @@ def decide(
         return []
     try:
         if sel.type == SelectType.MAIN:
-            return [_choose_main(sel.option, attack_db, prefer_variance)]
+            return [_choose_main(sel.option, attack_db, prefer_variance, obs.current)]
         if sel.type == SelectType.ATTACK:
             return [_choose_attack_option(sel.option, attack_db, prefer_variance)]
         if sel.type == SelectType.YES_NO:
@@ -84,7 +88,7 @@ def _attack_is_gamble(option: Option, attack_db: dict[int, "Attack"] | None) -> 
     return "coin" in text or "flip" in text
 
 
-def _choose_main(options: list[Option], attack_db, prefer_variance: bool) -> int:
+def _choose_main(options: list[Option], attack_db, prefer_variance: bool, current=None) -> int:
     # 発見の経緯: 当初はATTACKが選べるなら即攻撃していたが、MAIN選択は
     # 「1ターン中に複数回」提示され、PLAY/EVOLVE/ATTACH等の非終端行動を選んでも
     # 同じターン内で後から改めてATTACKを選べる(ATTACK/ENDのみがターンを終える
@@ -98,6 +102,21 @@ def _choose_main(options: list[Option], attack_db, prefer_variance: bool) -> int
             return idx
 
     attack_indices = [i for i, o in enumerate(options) if o.type == OptionType.ATTACK]
+    retreat_idx = next((i for i, o in enumerate(options) if o.type == OptionType.RETREAT), None)
+
+    # 相手をKOできる攻撃があるなら、自分の残HPに関わらずそれを最優先する
+    # (退避してKOのチャンスを逃すのは損失が大きいため)。
+    lethal_idx = _lethal_attack_index(attack_indices, options, attack_db, current)
+    if lethal_idx is not None:
+        return lethal_idx
+
+    # 発見の経緯: 瀕死のアクティブでも一切退避せず攻撃/ターン終了しか
+    # 選ばなかったため、次の相手ターンで無防備にKOされプライズを与える
+    # ケースが自己対戦で頻発していた。KOできる見込みが無く残HPが少ない場合は
+    # 攻撃より先にベンチへの退避を優先する。
+    if retreat_idx is not None and _should_retreat(current):
+        return retreat_idx
+
     if attack_indices:
         if prefer_variance:
             gambles = [i for i in attack_indices if _attack_is_gamble(options[i], attack_db)]
@@ -105,15 +124,56 @@ def _choose_main(options: list[Option], attack_db, prefer_variance: bool) -> int
                 return max(gambles, key=lambda i: _attack_damage(options[i], attack_db))
         return max(attack_indices, key=lambda i: _attack_damage(options[i], attack_db))
 
-    for preferred in (OptionType.RETREAT, OptionType.DISCARD):
-        idx = next((i for i, o in enumerate(options) if o.type == preferred), None)
-        if idx is not None:
-            return idx
+    if retreat_idx is not None:
+        return retreat_idx
+
+    discard_idx = next((i for i, o in enumerate(options) if o.type == OptionType.DISCARD), None)
+    if discard_idx is not None:
+        return discard_idx
 
     end_idx = next((i for i, o in enumerate(options) if o.type == OptionType.END), None)
     if end_idx is not None:
         return end_idx
     return 0
+
+
+def _lethal_attack_index(attack_indices: list[int], options: list[Option], attack_db, current) -> int | None:
+    """相手のアクティブをKOできる攻撃があれば、その中で最大ダメージのものを返す。"""
+    if not attack_indices or current is None:
+        return None
+    try:
+        your_index = current.yourIndex
+        opp = current.players[1 - your_index]
+        if not opp.active or opp.active[0] is None:
+            return None
+        opp_hp = opp.active[0].hp
+    except Exception:
+        return None
+    if opp_hp is None or opp_hp <= 0:
+        return None
+    lethal = [i for i in attack_indices if _attack_damage(options[i], attack_db) >= opp_hp]
+    if not lethal:
+        return None
+    return max(lethal, key=lambda i: _attack_damage(options[i], attack_db))
+
+
+def _should_retreat(current) -> bool:
+    """自分のアクティブが瀕死(残HP割合が閾値未満)かつベンチに交代先がいれば
+    撤退を推奨する。"""
+    if current is None:
+        return False
+    try:
+        your_index = current.yourIndex
+        you = current.players[your_index]
+        if not you.active or you.active[0] is None:
+            return False
+        active = you.active[0]
+        if not active.maxHp:
+            return False
+        hp_fraction = active.hp / active.maxHp
+        return hp_fraction < _RETREAT_HP_FRACTION_THRESHOLD and len(you.bench) > 0
+    except Exception:
+        return False
 
 
 def _choose_attack_option(options: list[Option], attack_db, prefer_variance: bool) -> int:
